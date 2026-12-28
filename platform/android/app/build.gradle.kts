@@ -101,7 +101,7 @@ dependencies {
     )
 
     implementation(
-        "org.maplibre.gl:android-sdk-opengl:13.4.1"
+        "org.maplibre.gl:android-sdk-opengl:13.8.1"
     )
 
     implementation("androidx.camera:camera-camera2:1.6.2")
