@@ -24,6 +24,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Prepare local environment
         run: cp deploy/.env.local.example deploy/.env.local
       - name: Validate Compose file
