@@ -1,0 +1,71 @@
+name: Training cloud ARM64 image smoke
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - deploy/training-cloud/Dockerfile
+      - backend/training_api.py
+      - tools/training_api_healthcheck.py
+      - .github/workflows/training-cloud-arm64.yml
+  push:
+    branches: [main]
+    paths:
+      - deploy/training-cloud/Dockerfile
+      - backend/training_api.py
+      - tools/training_api_healthcheck.py
+      - .github/workflows/training-cloud-arm64.yml
+
+permissions:
+  contents: read
+
+jobs:
+  training-cloud-arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Build native ARM64 training image
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          test "$(uname -m)" = aarch64
+          timeout 420 docker build --pull --platform linux/arm64 \
+            -f deploy/training-cloud/Dockerfile -t training-cloud:ci .
+          test "$(docker image inspect -f '{{.Os}}/{{.Architecture}}' training-cloud:ci)" = linux/arm64
+          test "$(docker image inspect -f '{{.Config.User}}' training-cloud:ci)" = nobody
+      - name: Verify isolated Training API start and health
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          c=training-cloud-arm64-ci
+          cleanup() {
+            rc=$?
+            if [ "$rc" -ne 0 ]; then
+              docker logs --tail 80 "$c" 2>/dev/null || true
+            fi
+            docker rm -f "$c" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          docker run -d --name "$c" --network none --read-only \
+            --tmpfs /tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777 \
+            --cap-drop ALL --security-opt no-new-privileges:true \
+            --pids-limit 64 --memory 256m --cpus 1 \
+            -e TRAINING_API_HOST=127.0.0.1 \
+            -e TRAINING_STATE_PATH=/tmp/api-state.json \
+            training-cloud:ci
+          test "$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$c")" = none
+          test "$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' "$c")" = true
+          docker inspect -f '{{json .HostConfig.PortBindings}}' "$c" | python3 -c 'import json,sys; assert not json.load(sys.stdin)'
+          timeout 5 docker exec "$c" python -c 'import os,platform; assert os.geteuid() != 0; assert platform.machine() == "aarch64"'
+          for attempt in $(seq 1 15); do
+            if timeout 8 docker exec -i "$c" python - < tools/training_api_healthcheck.py; then
+              echo "ARM64 image and isolated Training API health: PASS"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::Training API never passed the isolated health check"
+          exit 1
